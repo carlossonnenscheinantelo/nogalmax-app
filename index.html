@@ -6420,6 +6420,7 @@ function renderNotasVentaRows(){
       '<td>'+notaEntregaHtml(nv)+'</td>'+
       '<td style="white-space:nowrap"><button class="ghost btn-doc-nv" title="Ver / descargar nota de venta">📄</button>'+
         ' <button class="ghost btn-cobro-nv" title="Notas de cobro: cobrar solo una parte (lo que recogió el cliente)">🧾</button>'+
+        (puedeVincular() ? ' <button class="ghost btn-fecha-nv" title="Cambiar la fecha de la nota de venta (fecha pasada)">📅</button>' : '')+
         (puedeVincular() ? ' <button class="ghost btn-vinc-nv" title="Vincular a esta nota una orden de producción que no tiene nota">🔗</button>' : '')+
         (esAdminNv ? ' <button class="ghost btn-eliminar-nv" title="Eliminar nota de venta y todo lo relacionado (solo administrador)" style="color:var(--danger)">🗑</button>' : '')+'</td>'+
     '</tr>';
@@ -6451,6 +6452,12 @@ function renderNotasVentaRows(){
       openNvArchivo(mods, 0, nv);
     });
   });
+  document.querySelectorAll('#notasVentaBody .btn-fecha-nv').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var nv = notaVentaState.rows.find(function(x){return x.id===Number(btn.closest('tr').dataset.id);});
+      if(nv) openFechaNotaVenta(nv);
+    });
+  });
   document.querySelectorAll('.btn-eliminar-nv').forEach(function(btn){
     btn.addEventListener('click', function(){
       var id = Number(btn.closest('tr').dataset.id);
@@ -6474,6 +6481,45 @@ function renderNotasVentaRows(){
 }
 /* ---- Vincular órdenes de producción sin nota con notas de venta (y al revés) ---- */
 var vincState = null;
+/* ===== Cambiar fecha de nota de venta (admin y comercial) ===== */
+function openFechaNotaVenta(nv){
+  var hoy = new Date(); var hoyIso = hoy.getFullYear()+'-'+String(hoy.getMonth()+1).padStart(2,'0')+'-'+String(hoy.getDate()).padStart(2,'0');
+  var esAdminFnv = !!(currentProfile && currentProfile.rol==='admin');
+  var ov = document.createElement('div');
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.innerHTML='<div style="background:#fff;border-radius:10px;padding:18px 20px;max-width:360px;width:100%;box-shadow:0 8px 30px rgba(0,0,0,.25)">'+
+    '<h3 style="margin:0 0 6px">📅 Fecha de la nota</h3>'+
+    '<p class="footnote" style="margin:0 0 12px"><b>'+escapeHtml(nv.numero_nota||'')+'</b> — '+escapeHtml(nv.cliente||'')+'<br>Fecha actual: '+fmtFecha(nv.fecha)+'. También cambia la fecha del pedido de venta y queda en el historial.</p>'+
+    '<input type="date" id="fnv_fecha" max="'+hoyIso+'" value="'+escapeHtml(nv.fecha||hoyIso)+'" style="width:100%;padding:8px;font-size:16px;box-sizing:border-box">'+
+    (esAdminFnv ? '' : '<input type="text" id="fnv_motivo" placeholder="Motivo (opcional)" style="width:100%;padding:8px;margin-top:8px;box-sizing:border-box"><p class="footnote" style="margin:8px 0 0">📨 Se envía a Carlos para su aprobación; no se aplica hasta que la apruebe.</p>')+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="ghost" id="fnv_cancel">Cancelar</button><button class="primary" id="fnv_ok">'+(esAdminFnv?'Guardar fecha':'Solicitar cambio')+'</button></div></div>';
+  document.body.appendChild(ov);
+  function cerrar(){ ov.remove(); }
+  ov.addEventListener('click', function(e){ if(e.target===ov) cerrar(); });
+  ov.querySelector('#fnv_cancel').addEventListener('click', cerrar);
+  ov.querySelector('#fnv_ok').addEventListener('click', function(){
+    var f = ov.querySelector('#fnv_fecha').value; var b=this;
+    if(!f){ toast('Elegí una fecha'); return; }
+    if(f > hoyIso){ toast('La fecha no puede ser futura'); return; }
+    b.disabled = true;
+    if(!esAdminFnv){
+      if(!nv.pedido_venta_id){ toast('Esta nota no tiene pedido de venta vinculado'); b.disabled=false; return; }
+      enviarSolicitud('editar_pedido', nv.pedido_venta_id, {header:{fecha_nota:f}, items:[]}, (ov.querySelector('#fnv_motivo')||{}).value||'', function(ok){ if(ok) cerrar(); else b.disabled=false; });
+      return;
+    }
+    sb.rpc('cambiar_fecha_nota_venta', {p_nota_id: nv.id, p_fecha: f}).then(function(res){
+      if(res.error){ toast('No se pudo cambiar la fecha: '+errMsg(res.error)); b.disabled=false; return; }
+      toast('Fecha de '+(nv.numero_nota||'la nota')+' cambiada a '+fmtFecha(f));
+      cerrar();
+      fetchNotasVenta(function(){
+        if(activeTab()==='notasventa') renderNotasVentaRows();
+        if(activeTab()==='pagos') renderPagosRows();
+        if(activeTab()==='cuentasxcobrar') renderCuentasXCobrarRows(); if(activeTab()==='resumen') renderHomeCobros();
+      });
+      if(typeof renderPedidosVenta==='function') renderPedidosVenta(true);
+    });
+  });
+}
 function puedeVincular(){ return !!(currentProfile && (currentProfile.rol==='admin' || currentProfile.rol==='comercial')); }
 function normCli(x){ return String(x||'').trim().toLowerCase().replace(/\s+/g,' '); }
 function openVincular(st){
