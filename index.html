@@ -6420,7 +6420,7 @@ function renderNotasVentaRows(){
       '<td>'+notaEntregaHtml(nv)+'</td>'+
       '<td style="white-space:nowrap"><button class="ghost btn-doc-nv" title="Ver / descargar nota de venta">📄</button>'+
         ' <button class="ghost btn-cobro-nv" title="Notas de cobro: cobrar solo una parte (lo que recogió el cliente)">🧾</button>'+
-        (puedeVincular() ? ' <button class="ghost btn-fecha-nv" title="Cambiar la fecha de la nota de venta (fecha pasada)">📅</button>' : '')+
+        (puedeVincular() && nv.pedido_venta_id ? ' <button class="ghost btn-editar-desde-nv" title="Editar el pedido / nota de venta (fecha, cliente, precios, cantidades)">✏️</button>' : '')+
         (puedeVincular() ? ' <button class="ghost btn-vinc-nv" title="Vincular a esta nota una orden de producción que no tiene nota">🔗</button>' : '')+
         (esAdminNv ? ' <button class="ghost btn-eliminar-nv" title="Eliminar nota de venta y todo lo relacionado (solo administrador)" style="color:var(--danger)">🗑</button>' : '')+'</td>'+
     '</tr>';
@@ -6452,10 +6452,19 @@ function renderNotasVentaRows(){
       openNvArchivo(mods, 0, nv);
     });
   });
-  document.querySelectorAll('#notasVentaBody .btn-fecha-nv').forEach(function(btn){
+  document.querySelectorAll('#notasVentaBody .btn-editar-desde-nv').forEach(function(btn){
     btn.addEventListener('click', function(){
       var nv = notaVentaState.rows.find(function(x){return x.id===Number(btn.closest('tr').dataset.id);});
-      if(nv) openFechaNotaVenta(nv);
+      if(!nv || !nv.pedido_venta_id) return;
+      function abrir(){ var v = (ventaState.rows||[]).find(function(x){ return x.id===nv.pedido_venta_id; }); if(v) openEditarPvModal(v); else toast('No se encontró el pedido de venta de esta nota'); }
+      var v0 = (ventaState.rows||[]).find(function(x){ return x.id===nv.pedido_venta_id; });
+      if(v0) { openEditarPvModal(v0); return; }
+      btn.disabled = true;
+      sb.from('pedidos_venta').select('*, pedido_venta_items(*, producciones(id, numero_produccion, lote, estado, despachado, despachado_cantidad, cantidad_toneladas, completado_en, fecha_pedido, formula_usada, insumos_requeridos, desde_stock_existente, es_stock_fabrica, origen_stock_id))').eq('id', nv.pedido_venta_id).maybeSingle().then(function(r){
+        btn.disabled = false;
+        if(r.error || !r.data){ toast('No se pudo abrir el pedido: '+(r.error?errMsg(r.error):'no encontrado')); return; }
+        ventaState.rows = (ventaState.rows||[]).concat([r.data]); abrir();
+      });
     });
   });
   document.querySelectorAll('.btn-eliminar-nv').forEach(function(btn){
@@ -12134,6 +12143,7 @@ function closeEditarPvModal(){
   editarPvState = null;
 }
 document.getElementById('btnCerrarEditarPv').addEventListener('click', closeEditarPvModal);
+function hoyIsoLocal(){ var h=new Date(); return h.getFullYear()+'-'+String(h.getMonth()+1).padStart(2,'0')+'-'+String(h.getDate()).padStart(2,'0'); }
 function renderEditarPvModalBody(){
   var v = editarPvState;
   if(!v) return;
@@ -12148,6 +12158,7 @@ function renderEditarPvModalBody(){
       Object.keys(CONDICION_PAGO_LABEL).map(function(k){ return '<option value="'+k+'"'+(v.condicion_pago===k?' selected':'')+'>'+CONDICION_PAGO_LABEL[k]+'</option>'; }).join('')+
     '</select></div>'+
     '<div class="inline-field"><label>Detalle (opcional)</label><input type="text" id="epv_condicionNota" style="min-width:220px" value="'+escapeHtml(v.condicion_pago_nota||'')+'"></div>'+
+    '<div class="inline-field"><label>Fecha del pedido / nota de venta</label><input type="date" id="epv_fechaNota" max="'+hoyIsoLocal()+'" value="'+(v.fecha_pedido||'')+'" data-orig="'+(v.fecha_pedido||'')+'"></div>'+
     '<div class="inline-field"><label>Fecha de entrega</label><input type="date" id="epv_fechaEntrega" value="'+(v.fecha_entrega||'')+'"></div>'+
     '<div class="inline-field"><label>Entrega</label><select id="epv_modoEntrega">'+
       '<option value=""'+(!v.modo_entrega?' selected':'')+'>— Sin especificar —</option>'+
@@ -12202,8 +12213,15 @@ function submitEditarPvHeader(){
   var modoEntrega = document.getElementById('epv_modoEntrega').value || null;
   var fleteEl = document.getElementById('epv_flete');
   var flete = (modoEntrega==='envio' && fleteEl) ? (parseFloat(fleteEl.value)||0) : 0;
+  var fnEl = document.getElementById('epv_fechaNota');
+  var fechaNota = fnEl ? fnEl.value : '';
+  var cambiaFechaNota = !!(fnEl && fechaNota && fechaNota !== fnEl.getAttribute('data-orig'));
+  if(cambiaFechaNota && fechaNota > hoyIsoLocal()){ toast('La fecha del pedido no puede ser futura'); return; }
   var btn = document.getElementById('btnGuardarEditarPvHeader');
   btn.disabled = true;
+  (cambiaFechaNota ? sb.rpc('cambiar_fecha_pedido_venta', {p_pedido_id:v.id, p_fecha:fechaNota}) : Promise.resolve({})).then(function(rf){
+  if(rf && rf.error){ btn.disabled = false; toast('No se pudo cambiar la fecha: '+errMsg(rf.error)); return; }
+  if(cambiaFechaNota && typeof fetchNotasVenta==='function') fetchNotasVenta(function(){ if(activeTab()==='notasventa') renderNotasVentaRows(); });
   sb.rpc('editar_pedido_venta_header', {p_id:v.id, p_cliente:cliente, p_condicion_pago:condicion, p_condicion_pago_nota:condicionNota||null, p_fecha_entrega:fecha, p_modo_entrega:modoEntrega, p_flete_bs:flete}).then(function(res){
     btn.disabled = false;
     if(res.error){ toast('No se pudo guardar: '+errMsg(res.error)); return; }
@@ -12211,6 +12229,7 @@ function submitEditarPvHeader(){
     renderPedidosVenta(true);
     fetchProducciones(function(){ if(activeTab()==='ordenes') renderOrdenesRows(); if(activeTab()==='entregados') renderEntregadosRows(); });
     closeEditarPvModal();
+  });
   });
 }
 function submitEditarPvLinea(itemId, btn){
@@ -14776,6 +14795,11 @@ function modoSolicitudEditarPv(){
       modo_entrega: modo || '',
       flete_bs: (modo==='envio' && fleteEl) ? (parseFloat(fleteEl.value)||0) : 0
     };
+    var fnEl2 = document.getElementById('epv_fechaNota');
+    if(fnEl2 && fnEl2.value && fnEl2.value !== fnEl2.getAttribute('data-orig')){
+      if(fnEl2.value > hoyIsoLocal()){ toast('La fecha del pedido no puede ser futura'); return; }
+      header.fecha_nota = fnEl2.value;
+    }
     var items = [], error = null;
     var lista = pvItems(v);
     document.querySelectorAll('#editarPvBody .pv-linea-row[data-itemid]').forEach(function(row){
